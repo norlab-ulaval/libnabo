@@ -54,7 +54,7 @@ setup() {
   source "${BATS_DOCKER_WORKDIR:?err}/build_system/.env"
   set +o allexport
 
-  cd "$TESTED_FILE_PATH" || exit 1
+  cd "${BATS_DOCKER_WORKDIR}" || exit 1
 }
 
 # ====Teardown=====================================================================================
