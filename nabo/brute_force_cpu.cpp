@@ -78,19 +78,70 @@ namespace Nabo
 		
 		IndexHeapSTL<Index, T> heap(k);
 		
+		const int d(dim);
+		const int cloudCols(this->cloud.cols());
+		const T eps(numeric_limits<T>::epsilon());
+
 		for (int c = 0; c < query.cols(); ++c)
 		{
 			const T maxRadius(maxRadii[c]);
 			const T maxRadius2(maxRadius * maxRadius);
-			const Vector& q(query.block(0,c,dim,1));
+			const T* qPtr(&query.coeff(0, c));
 			heap.reset();
-			for (int i = 0; i < this->cloud.cols(); ++i)
+			T headVal(heap.headValue());
+			if (d == 3)
 			{
-				const T dist(dist2<T>(this->cloud.block(0,i,dim,1), q));
-				if ((dist <= maxRadius2) &&
-					(dist < heap.headValue()) &&
-					(allowSelfMatch || (dist > numeric_limits<T>::epsilon())))
-					heap.replaceHead(i, dist);
+				const T q0(qPtr[0]);
+				const T q1(qPtr[1]);
+				const T q2(qPtr[2]);
+				for (int i = 0; i < cloudCols; ++i)
+				{
+					const T* pPtr(&this->cloud.coeff(0, i));
+					const T d0(q0 - pPtr[0]);
+					const T d1(q1 - pPtr[1]);
+					const T d2(q2 - pPtr[2]);
+					const T dist((d0 * d0 + d1 * d1) + d2 * d2);
+					if ((dist <= maxRadius2) &&
+						(dist < headVal) &&
+						(allowSelfMatch || (dist > eps)))
+					{
+						heap.replaceHead(i, dist);
+						headVal = heap.headValue();
+					}
+				}
+			}
+			else if (d == 2)
+			{
+				const T q0(qPtr[0]);
+				const T q1(qPtr[1]);
+				for (int i = 0; i < cloudCols; ++i)
+				{
+					const T* pPtr(&this->cloud.coeff(0, i));
+					const T d0(q0 - pPtr[0]);
+					const T d1(q1 - pPtr[1]);
+					const T dist(d0 * d0 + d1 * d1);
+					if ((dist <= maxRadius2) &&
+						(dist < headVal) &&
+						(allowSelfMatch || (dist > eps)))
+					{
+						heap.replaceHead(i, dist);
+						headVal = heap.headValue();
+					}
+				}
+			}
+			else
+			{
+				for (int i = 0; i < cloudCols; ++i)
+				{
+					const T dist(l2Dist2<T>(qPtr, &this->cloud.coeff(0, i), d));
+					if ((dist <= maxRadius2) &&
+						(dist < headVal) &&
+						(allowSelfMatch || (dist > eps)))
+					{
+						heap.replaceHead(i, dist);
+						headVal = heap.headValue();
+					}
+				}
 			}
 			if (sortResults)
 				heap.sort();	

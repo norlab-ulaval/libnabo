@@ -37,6 +37,12 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 #include <cstdint>
 using std::uint32_t;
 
+#if defined(__AVX2__)
+	#include <immintrin.h>
+#elif defined(__SSE2__)
+	#include <emmintrin.h>
+#endif
+
 // OpenCL
 #ifdef HAVE_OPENCL
 	#define __CL_ENABLE_EXCEPTIONS
@@ -66,6 +72,153 @@ namespace Nabo
 	{
 		return (v0 - v1).squaredNorm();
 	}
+
+	//! Fast squared Euclidean distance between two contiguous coordinate arrays
+	template<typename T>
+	inline T l2Dist2(const T* q, const T* p, const int dim)
+	{
+		if (dim == 3)
+		{
+			const T d0 = q[0] - p[0];
+			const T d1 = q[1] - p[1];
+			const T d2 = q[2] - p[2];
+			return (d0 * d0 + d1 * d1) + d2 * d2;
+		}
+		if (dim == 2)
+		{
+			const T d0 = q[0] - p[0];
+			const T d1 = q[1] - p[1];
+			return d0 * d0 + d1 * d1;
+		}
+		T s0(0), s1(0), s2(0), s3(0);
+		int i = 0;
+		for (; i + 3 < dim; i += 4)
+		{
+			const T d0 = q[i] - p[i];
+			const T d1 = q[i + 1] - p[i + 1];
+			const T d2 = q[i + 2] - p[i + 2];
+			const T d3 = q[i + 3] - p[i + 3];
+			s0 += d0 * d0;
+			s1 += d1 * d1;
+			s2 += d2 * d2;
+			s3 += d3 * d3;
+		}
+		T sum = (s0 + s1) + (s2 + s3);
+		for (; i < dim; ++i)
+		{
+			const T d = q[i] - p[i];
+			sum += d * d;
+		}
+		return sum;
+	}
+
+#if defined(__AVX2__) || defined(__SSE2__)
+	template<>
+	inline float l2Dist2<float>(const float* q, const float* p, const int dim)
+	{
+		if (dim == 3)
+		{
+			const float d0 = q[0] - p[0];
+			const float d1 = q[1] - p[1];
+			const float d2 = q[2] - p[2];
+			return (d0 * d0 + d1 * d1) + d2 * d2;
+		}
+		if (dim == 2)
+		{
+			const float d0 = q[0] - p[0];
+			const float d1 = q[1] - p[1];
+			return d0 * d0 + d1 * d1;
+		}
+		int i = 0;
+		float sum = 0.0f;
+#if defined(__AVX2__)
+		if (dim >= 8)
+		{
+			__m256 acc = _mm256_setzero_ps();
+			for (; i + 7 < dim; i += 8)
+			{
+				const __m256 diff = _mm256_sub_ps(_mm256_loadu_ps(q + i), _mm256_loadu_ps(p + i));
+				acc = _mm256_add_ps(acc, _mm256_mul_ps(diff, diff));
+			}
+			const __m128 lo = _mm256_castps256_ps128(acc);
+			const __m128 hi = _mm256_extractf128_ps(acc, 1);
+			__m128 s = _mm_add_ps(lo, hi);
+			s = _mm_add_ps(s, _mm_movehl_ps(s, s));
+			s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+			sum = _mm_cvtss_f32(s);
+		}
+#endif
+		if (i + 3 < dim)
+		{
+			__m128 acc4 = _mm_setzero_ps();
+			for (; i + 3 < dim; i += 4)
+			{
+				const __m128 diff = _mm_sub_ps(_mm_loadu_ps(q + i), _mm_loadu_ps(p + i));
+				acc4 = _mm_add_ps(acc4, _mm_mul_ps(diff, diff));
+			}
+			__m128 s = _mm_add_ps(acc4, _mm_movehl_ps(acc4, acc4));
+			s = _mm_add_ss(s, _mm_shuffle_ps(s, s, 1));
+			sum += _mm_cvtss_f32(s);
+		}
+		for (; i < dim; ++i)
+		{
+			const float d = q[i] - p[i];
+			sum += d * d;
+		}
+		return sum;
+	}
+
+	template<>
+	inline double l2Dist2<double>(const double* q, const double* p, const int dim)
+	{
+		if (dim == 3)
+		{
+			const double d0 = q[0] - p[0];
+			const double d1 = q[1] - p[1];
+			const double d2 = q[2] - p[2];
+			return (d0 * d0 + d1 * d1) + d2 * d2;
+		}
+		if (dim == 2)
+		{
+			const double d0 = q[0] - p[0];
+			const double d1 = q[1] - p[1];
+			return d0 * d0 + d1 * d1;
+		}
+		int i = 0;
+		double sum = 0.0;
+#if defined(__AVX2__)
+		if (dim >= 4)
+		{
+			__m256d acc = _mm256_setzero_pd();
+			for (; i + 3 < dim; i += 4)
+			{
+				const __m256d diff = _mm256_sub_pd(_mm256_loadu_pd(q + i), _mm256_loadu_pd(p + i));
+				acc = _mm256_add_pd(acc, _mm256_mul_pd(diff, diff));
+			}
+			const __m128d lo = _mm256_castpd256_pd128(acc);
+			const __m128d hi = _mm256_extractf128_pd(acc, 1);
+			const __m128d s = _mm_add_pd(lo, hi);
+			sum = _mm_cvtsd_f64(_mm_add_sd(s, _mm_unpackhi_pd(s, s)));
+		}
+#endif
+		if (i + 1 < dim)
+		{
+			__m128d acc2 = _mm_setzero_pd();
+			for (; i + 1 < dim; i += 2)
+			{
+				const __m128d diff = _mm_sub_pd(_mm_loadu_pd(q + i), _mm_loadu_pd(p + i));
+				acc2 = _mm_add_pd(acc2, _mm_mul_pd(diff, diff));
+			}
+			sum += _mm_cvtsd_f64(_mm_add_sd(acc2, _mm_unpackhi_pd(acc2, acc2)));
+		}
+		for (; i < dim; ++i)
+		{
+			const double d = q[i] - p[i];
+			sum += d * d;
+		}
+		return sum;
+	}
+#endif
 
 	//! Brute-force nearest neighbour
 	template<typename T, typename CloudType = Eigen::Matrix<T, Eigen::Dynamic, Eigen::Dynamic> >
@@ -154,27 +307,19 @@ namespace Nabo
 		//! dense vector of search nodes, provides better memory performances than many small objects
 		typedef std::vector<Node> Nodes;
 		
-		//! entry in a bucket
-		struct BucketEntry
-		{
-			const T* pt; //!< pointer to first value of point data, 0 if end of bucket
-			Index index; //!< index of point
-			
-			//! create a new bucket entry for a point in the data
-			/** \param pt pointer to first component of the point, components must be continuous
-			 * \param index index of the point in the data
-			 */
-			BucketEntry(const T* pt = 0, const Index index = 0): pt(pt), index(index) {}
-		};
-		
-		//! bucket data
-		typedef std::vector<BucketEntry> Buckets;
+		//! indices of points stored contiguously per leaf bucket
+		typedef std::vector<Index> BucketIndices;
+		//! point coordinates packed contiguously in leaf-bucket order for cache locality
+		typedef std::vector<T> BucketCoords;
 		
 		//! search nodes
 		Nodes nodes;
 		
-		//! buckets
-		Buckets buckets;
+		//! bucket point indices
+		BucketIndices bucketIndices;
+		
+		//! bucket point coordinates (dim contiguous scalars per bucket entry)
+		BucketCoords bucketCoords;
 		
 		//! return the bounds of points from [first..last[ on dimension dim
 		std::pair<T,T> getBounds(const BuildPointsIt first, const BuildPointsIt last, const unsigned dim);
@@ -205,8 +350,8 @@ namespace Nabo
 		 * 	\param maxError error factor (1 + epsilon) 
 		 *	\param maxRadius2 square of maximum radius
 		 */
-		template<bool allowSelfMatch, bool collectStatistics>
-		unsigned long recurseKnn(const T* query, const unsigned n, T rd, Heap& heap, std::vector<T>& off, const T maxError, const T maxRadius2) const;
+		template<bool allowSelfMatch, bool collectStatistics, int fixedDim>
+		unsigned long recurseKnn(const T* query, const unsigned n, T rd, Heap& heap, T* off, const T maxError, const T maxRadius2) const;
 		
 	public:
 		//! constructor, calls NearestNeighbourSearch<T>(cloud)
