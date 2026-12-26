@@ -116,13 +116,15 @@ namespace Nabo
 		//cerr << count << endl;
 		if (count <= int(bucketSize))
 		{
-			const uint32_t initBucketsSize(buckets.size());
+			const uint32_t initBucketsSize(bucketIndices.size());
 			//cerr << "creating bucket with " << count << " values" << endl;
 			for (int i = 0; i < count; ++i)
 			{
 				const Index index(*(first+i));
 				assert(index < cloud.cols());
-				buckets.push_back(BucketEntry(&cloud.coeff(0, index), index));
+				bucketIndices.push_back(index);
+				const T* pt(&cloud.coeff(0, index));
+				bucketCoords.insert(bucketCoords.end(), pt, pt + dim);
 				//cerr << "  " << &cloud.coeff(0, index) << ", " << index << endl;
 			}
 			//cerr << "at address " << bucketStart << endl;
@@ -236,8 +238,14 @@ namespace Nabo
 		if (cloud.cols() <= bucketSize)
 		{
 			// make a single-bucket tree
+			bucketIndices.reserve(cloud.cols());
+			bucketCoords.reserve(size_t(cloud.cols()) * size_t(this->dim));
 			for (int i = 0; i < cloud.cols(); ++i)
-				buckets.push_back(BucketEntry(&cloud.coeff(0, i), i));
+			{
+				bucketIndices.push_back(i);
+				const T* pt(&cloud.coeff(0, i));
+				bucketCoords.insert(bucketCoords.end(), pt, pt + this->dim);
+			}
 			nodes.push_back(Node(createDimChildBucketSize(this->dim, cloud.cols()),uint32_t(0)));
 			return;
 		}
@@ -249,6 +257,9 @@ namespace Nabo
 			throw runtime_error("Cloud has a risk to have more nodes (" + std::to_string(estimatedNodeCount) + ") than the kd-tree allows (" + std::to_string(maxNodeCount) + "). "
 					"The kd-tree has " + std::to_string(dimBitCount) + " bits for dimensions and " + std::to_string((32-dimBitCount)) + " bits for node indices");
 		}
+		
+		bucketIndices.reserve(cloud.cols());
+		bucketCoords.reserve(size_t(cloud.cols()) * size_t(this->dim));
 		
 		// build point vector and compute bounds
 		BuildPoints buildPoints;
@@ -285,7 +296,6 @@ namespace Nabo
 		
 		assert(nodes.size() > 0);
 
-		IndexMatrix result(k, query.cols());
 		unsigned long leafTouchedCount(0);
 
 #pragma omp parallel 
@@ -315,7 +325,6 @@ namespace Nabo
 		const int colCount(query.cols());
 		
 		assert(nodes.size() > 0);
-		IndexMatrix result(k, query.cols());
 		unsigned long leafTouchedCount(0);
 
 #pragma omp parallel 
@@ -342,19 +351,57 @@ namespace Nabo
 		heap.reset();
 		unsigned long leafTouchedCount(0);
 		
-		if (allowSelfMatch)
+		const T* qPtr(&query.coeff(0, i));
+		if (dim == 3)
 		{
-			if (collectStatistics)
-				leafTouchedCount += recurseKnn<true, true>(&query.coeff(0, i), 0, 0, heap, off, maxError2, maxRadius2);
+			if (allowSelfMatch)
+			{
+				if (collectStatistics)
+					leafTouchedCount += recurseKnn<true, true, 3>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+				else
+					recurseKnn<true, false, 3>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+			}
 			else
-				recurseKnn<true, false>(&query.coeff(0, i), 0, 0, heap, off, maxError2, maxRadius2);
+			{
+				if (collectStatistics)
+					leafTouchedCount += recurseKnn<false, true, 3>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+				else
+					recurseKnn<false, false, 3>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+			}
+		}
+		else if (dim == 2)
+		{
+			if (allowSelfMatch)
+			{
+				if (collectStatistics)
+					leafTouchedCount += recurseKnn<true, true, 2>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+				else
+					recurseKnn<true, false, 2>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+			}
+			else
+			{
+				if (collectStatistics)
+					leafTouchedCount += recurseKnn<false, true, 2>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+				else
+					recurseKnn<false, false, 2>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+			}
 		}
 		else
 		{
-			if (collectStatistics)
-				leafTouchedCount += recurseKnn<false, true>(&query.coeff(0, i), 0, 0, heap, off, maxError2, maxRadius2);
+			if (allowSelfMatch)
+			{
+				if (collectStatistics)
+					leafTouchedCount += recurseKnn<true, true, 0>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+				else
+					recurseKnn<true, false, 0>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+			}
 			else
-				recurseKnn<false, false>(&query.coeff(0, i), 0, 0, heap, off, maxError2, maxRadius2);
+			{
+				if (collectStatistics)
+					leafTouchedCount += recurseKnn<false, true, 0>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+				else
+					recurseKnn<false, false, 0>(qPtr, 0, 0, heap, off.data(), maxError2, maxRadius2);
+			}
 		}
 		
 		if (sortResults)
@@ -364,37 +411,77 @@ namespace Nabo
 		return leafTouchedCount;
 	}
 	
-	template<typename T, typename Heap, typename CloudType> template<bool allowSelfMatch, bool collectStatistics>
-	unsigned long KDTreeUnbalancedPtInLeavesImplicitBoundsStackOpt<T, Heap, CloudType>::recurseKnn(const T* query, const unsigned n, T rd, Heap& heap, std::vector<T>& off, const T maxError2, const T maxRadius2) const
+	template<typename T, typename Heap, typename CloudType> template<bool allowSelfMatch, bool collectStatistics, int fixedDim>
+	unsigned long KDTreeUnbalancedPtInLeavesImplicitBoundsStackOpt<T, Heap, CloudType>::recurseKnn(const T* query, const unsigned n, T rd, Heap& heap, T* off, const T maxError2, const T maxRadius2) const
 	{
 		const Node& node(nodes[n]);
 		const uint32_t cd(getDim(node.dimChildBucketSize));
+		const int d(fixedDim > 0 ? fixedDim : this->dim);
 		
-		if (cd == uint32_t(dim))
+		if (cd == uint32_t(d))
 		{
-			//cerr << "entering bucket " << node.bucket << endl;
-			const BucketEntry* bucket(&buckets[node.bucketIndex]);
+			const Index* idxPtr(&bucketIndices[node.bucketIndex]);
+			const T* dPtr(&bucketCoords[size_t(node.bucketIndex) * size_t(d)]);
 			const uint32_t bucketSize(getChildBucketSize(node.dimChildBucketSize));
-			for (uint32_t i = 0; i < bucketSize; ++i)
+			T headVal(heap.headValue());
+			const T eps(numeric_limits<T>::epsilon());
+			if (fixedDim == 3)
 			{
-				//cerr << "  " << bucket-> pt << endl;
-				//const T dist(dist2<T>(query, cloud.col(index)));
-				//const T dist((query - cloud.col(index)).squaredNorm());
-				T dist(0);
-				const T* qPtr(query);
-				const T* dPtr(bucket->pt);
-				for (int i = 0; i < this->dim; ++i)
+				const T q0(query[0]);
+				const T q1(query[1]);
+				const T q2(query[2]);
+				for (uint32_t i = 0; i < bucketSize; ++i)
 				{
-					const T diff(*qPtr - *dPtr);
-					dist += diff*diff;
-					qPtr++; dPtr++;
+					const T d0(q0 - dPtr[0]);
+					const T d1(q1 - dPtr[1]);
+					const T d2(q2 - dPtr[2]);
+					const T dist((d0 * d0 + d1 * d1) + d2 * d2);
+					if ((dist <= maxRadius2) &&
+						(dist < headVal) &&
+						(allowSelfMatch || (dist > eps))
+					)
+					{
+						heap.replaceHead(idxPtr[i], dist);
+						headVal = heap.headValue();
+					}
+					dPtr += 3;
 				}
-				if ((dist <= maxRadius2) &&
-					(dist < heap.headValue()) &&
-					(allowSelfMatch || (dist > numeric_limits<T>::epsilon()))
-				)
-					heap.replaceHead(bucket->index, dist);
-				++bucket;
+			}
+			else if (fixedDim == 2)
+			{
+				const T q0(query[0]);
+				const T q1(query[1]);
+				for (uint32_t i = 0; i < bucketSize; ++i)
+				{
+					const T d0(q0 - dPtr[0]);
+					const T d1(q1 - dPtr[1]);
+					const T dist(d0 * d0 + d1 * d1);
+					if ((dist <= maxRadius2) &&
+						(dist < headVal) &&
+						(allowSelfMatch || (dist > eps))
+					)
+					{
+						heap.replaceHead(idxPtr[i], dist);
+						headVal = heap.headValue();
+					}
+					dPtr += 2;
+				}
+			}
+			else
+			{
+				for (uint32_t i = 0; i < bucketSize; ++i)
+				{
+					const T dist(l2Dist2<T>(query, dPtr, d));
+					if ((dist <= maxRadius2) &&
+						(dist < headVal) &&
+						(allowSelfMatch || (dist > eps))
+					)
+					{
+						heap.replaceHead(idxPtr[i], dist);
+						headVal = heap.headValue();
+					}
+					dPtr += d;
+				}
 			}
 			return (unsigned long)(bucketSize);
 		}
@@ -409,36 +496,36 @@ namespace Nabo
 			if (new_off > 0)
 			{
 				if (collectStatistics)
-					leafVisitedCount += recurseKnn<allowSelfMatch, true>(query, rightChild, rd, heap, off, maxError2, maxRadius2);
+					leafVisitedCount += recurseKnn<allowSelfMatch, true, fixedDim>(query, rightChild, rd, heap, off, maxError2, maxRadius2);
 				else
-					recurseKnn<allowSelfMatch, false>(query, rightChild, rd, heap, off, maxError2, maxRadius2);
+					recurseKnn<allowSelfMatch, false, fixedDim>(query, rightChild, rd, heap, off, maxError2, maxRadius2);
 				rd += - old_off*old_off + new_off*new_off;
 				if ((rd <= maxRadius2) &&
 					(rd * maxError2 < heap.headValue()))
 				{
 					offcd = new_off;
 					if (collectStatistics)
-						leafVisitedCount += recurseKnn<allowSelfMatch, true>(query, n + 1, rd, heap, off, maxError2, maxRadius2);
+						leafVisitedCount += recurseKnn<allowSelfMatch, true, fixedDim>(query, n + 1, rd, heap, off, maxError2, maxRadius2);
 					else
-						recurseKnn<allowSelfMatch, false>(query, n + 1, rd, heap, off, maxError2, maxRadius2);
+						recurseKnn<allowSelfMatch, false, fixedDim>(query, n + 1, rd, heap, off, maxError2, maxRadius2);
 					offcd = old_off;
 				}
 			}
 			else
 			{
 				if (collectStatistics)
-					leafVisitedCount += recurseKnn<allowSelfMatch, true>(query, n+1, rd, heap, off, maxError2, maxRadius2);
+					leafVisitedCount += recurseKnn<allowSelfMatch, true, fixedDim>(query, n+1, rd, heap, off, maxError2, maxRadius2);
 				else
-					recurseKnn<allowSelfMatch, false>(query, n+1, rd, heap, off, maxError2, maxRadius2);
+					recurseKnn<allowSelfMatch, false, fixedDim>(query, n+1, rd, heap, off, maxError2, maxRadius2);
 				rd += - old_off*old_off + new_off*new_off;
 				if ((rd <= maxRadius2) &&
 					(rd * maxError2 < heap.headValue()))
 				{
 					offcd = new_off;
 					if (collectStatistics)
-						leafVisitedCount += recurseKnn<allowSelfMatch, true>(query, rightChild, rd, heap, off, maxError2, maxRadius2);
+						leafVisitedCount += recurseKnn<allowSelfMatch, true, fixedDim>(query, rightChild, rd, heap, off, maxError2, maxRadius2);
 					else
-						recurseKnn<allowSelfMatch, false>(query, rightChild, rd, heap, off, maxError2, maxRadius2);
+						recurseKnn<allowSelfMatch, false, fixedDim>(query, rightChild, rd, heap, off, maxError2, maxRadius2);
 					offcd = old_off;
 				}
 			}

@@ -105,18 +105,31 @@ namespace Nabo
 		 * 	\param value new distance value */
 		inline void replaceHead(const Index index, const Value value)
 		{
-
-			if (data.size() == nbNeighbours)
-			{	// we have enough neighbours to discard largest
-				pop_heap(data.begin(), data.end());
-				data.back() = Entry(index, value);
+			const size_t n = data.size();
+			if (n == nbNeighbours)
+			{	// we have enough neighbours to discard largest: sift down directly from root
+				const Entry entry(index, value);
+				size_t pos = 0;
+				while (true)
+				{
+					size_t child = (pos << 1) + 1;
+					if (child >= n)
+						break;
+					const size_t right = child + 1;
+					if (right < n && data[child].value < data[right].value)
+						child = right;
+					if (!(entry.value < data[child].value))
+						break;
+					data[pos] = data[child];
+					pos = child;
+				}
+				data[pos] = entry;
 			}
 			else
 			{	// missing neighbours
 				data.push_back(Entry(index, value));
+				push_heap(data.begin(), data.end());
 			}
-			// ensure heap
-			push_heap(data.begin(), data.end());
 		}
 		
 		//! sort the entries, from the smallest to the largest
